@@ -30,14 +30,11 @@
 
 COBOL の世界、特に VSAM / ISAM のような索引付きファイルでは、レコード更新は次のようなイメージです。
 
-```
-   ┌──────────────────────────────┐
-   │ KEY=00100 NAME='田中' AGE=30 │ ← 同じレコードの「上書き」
-   └──────────────────────────────┘
-                  ↓ REWRITE
-   ┌──────────────────────────────┐
-   │ KEY=00100 NAME='田中' AGE=31 │  AGE だけ書き換わる
-   └──────────────────────────────┘
+```mermaid
+flowchart TB
+  A["KEY=00100  NAME='田中'  AGE=30"]
+  B["KEY=00100  NAME='田中'  AGE=31<br/>※ AGE だけ書き換わる"]
+  A -- "REWRITE（同じ場所を上書き）" --> B
 ```
 
 **1 レコード = ディスク上の 1 つの物理位置** が原則です。
@@ -65,22 +62,21 @@ DELETE も同様で、物理的にはレコードは消えません。
 
 ### 2.1 VSAM/ISAM の場合(原位置更新 = in-place update)
 
-```
-   ファイル上の物理レイアウト
-
-   ┌─────────────┬─────────────┬─────────────┐
-   │ Rec#1       │ Rec#2       │ Rec#3       │
-   │ KEY=100     │ KEY=200     │ KEY=300     │
-   │ NAME=田中   │ NAME=佐藤   │ NAME=鈴木   │
-   └─────────────┴─────────────┴─────────────┘
-                       │
-                       │  Rec#2 を UPDATE
-                       ▼
-   ┌─────────────┬─────────────┬─────────────┐
-   │ Rec#1       │ Rec#2       │ Rec#3       │
-   │ KEY=100     │ KEY=200     │ KEY=300     │
-   │ NAME=田中   │ NAME=佐藤一郎│ NAME=鈴木   │  ← 同じ場所を書き換え
-   └─────────────┴─────────────┴─────────────┘
+```mermaid
+flowchart TB
+  subgraph BEFORE["更新前"]
+    direction LR
+    R1B["Rec#1<br/>KEY=100<br/>NAME=田中"]
+    R2B["Rec#2<br/>KEY=200<br/>NAME=佐藤"]
+    R3B["Rec#3<br/>KEY=300<br/>NAME=鈴木"]
+  end
+  subgraph AFTER["Rec#2 を UPDATE 後（同じ場所を書き換え）"]
+    direction LR
+    R1A["Rec#1<br/>KEY=100<br/>NAME=田中"]
+    R2A["Rec#2<br/>KEY=200<br/>NAME=佐藤一郎"]
+    R3A["Rec#3<br/>KEY=300<br/>NAME=鈴木"]
+  end
+  BEFORE -- "REWRITE" --> AFTER
 ```
 
 ポイント:
@@ -90,23 +86,23 @@ DELETE も同様で、物理的にはレコードは消えません。
 
 ### 2.2 PostgreSQL の場合(追記型 = append-only に近い)
 
-```
-   ファイル上の物理レイアウト(更新前)
-
-   ┌─────────────┬─────────────┬─────────────┬─── 空き ───┐
-   │ Tuple A     │ Tuple B     │ Tuple C     │             │
-   │ id=100      │ id=200      │ id=300      │             │
-   │ name=田中   │ name=佐藤   │ name=鈴木   │             │
-   └─────────────┴─────────────┴─────────────┴─────────────┘
-                       │
-                       │  id=200 を UPDATE name='佐藤一郎'
-                       ▼
-   ┌─────────────┬─────────────┬─────────────┬─────────────┐
-   │ Tuple A     │ Tuple B'    │ Tuple C     │ Tuple B''   │
-   │ id=100      │ id=200      │ id=300      │ id=200      │
-   │ name=田中   │ name=佐藤   │ name=鈴木   │ name=佐藤一郎│ ← 新版を追記
-   │ [古い・dead]│ ↑dead扱い   │             │ [現行版]    │
-   └─────────────┴─────────────┴─────────────┴─────────────┘
+```mermaid
+flowchart TB
+  subgraph BEFORE["更新前"]
+    direction LR
+    TA["Tuple A<br/>id=100<br/>name=田中"]
+    TB["Tuple B<br/>id=200<br/>name=佐藤"]
+    TC["Tuple C<br/>id=300<br/>name=鈴木"]
+    FREE["（空き）"]
+  end
+  subgraph AFTER["UPDATE id=200 SET name='佐藤一郎' 後"]
+    direction LR
+    TA2["Tuple A<br/>id=100<br/>name=田中"]
+    TB2["Tuple B'<br/>id=200, name=佐藤<br/>★ dead 扱い"]
+    TC2["Tuple C<br/>id=300<br/>name=鈴木"]
+    TB3["Tuple B''<br/>id=200, name=佐藤一郎<br/>★ 現行版"]
+  end
+  BEFORE -- "新版を末尾に追記" --> AFTER
 ```
 
 ポイント:
@@ -137,43 +133,40 @@ PostgreSQL のテーブルは、ディスク上では **複数のファイル(�
 
 ### 3.1 ファイル → ページ → タプル の階層
 
+テーブル `employees` のデータファイルは、固定長 8KB のページが連なったものです。
+
+```mermaid
+flowchart LR
+  subgraph FILE["base/16384/24589（テーブル employees のデータファイル）"]
+    direction LR
+    P0["Page 0<br/>(8KB)"]
+    P1["Page 1<br/>(8KB)"]
+    P2["Page 2<br/>(8KB)"]
+    P3["Page 3<br/>(8KB)"]
+    P4["Page 4<br/>(8KB)"]
+    P5["Page 5<br/>(8KB)"]
+    PN["..."]
+  end
 ```
-   テーブル "employees" の物理イメージ
 
-   ┌──────────────────────────────────────────────────────┐
-   │  base/16384/24589      (PostgreSQL のデータファイル) │
-   │  ┌──────┬──────┬──────┬──────┬──────┬──────┐         │
-   │  │ Page │ Page │ Page │ Page │ Page │ Page │  ...    │
-   │  │  0   │  1   │  2   │  3   │  4   │  5   │         │
-   │  │(8KB) │(8KB) │(8KB) │(8KB) │(8KB) │(8KB) │         │
-   │  └──────┴──────┴──────┴──────┴──────┴──────┘         │
-   └──────────────────────────────────────────────────────┘
+1 ページの中身を拡大すると、ヘッダー・Line Pointer 配列・空き領域・タプル本体の 4 セクションに分かれます。
 
-   1 ページの中身を拡大すると:
-
-   ┌─ Page (8192 bytes) ───────────────────────────────────┐
-   │ ┌─ PageHeader (24 bytes) ─────────────────────────┐  │
-   │ │  pd_lsn, pd_checksum, pd_lower, pd_upper, ...   │  │
-   │ └─────────────────────────────────────────────────┘  │
-   │ ┌─ Line Pointer 配列(タプルへのポインタ)─────────┐  │
-   │ │ [LP1→][LP2→][LP3→][LP4→] ......                 │  │
-   │ └─────────────────────────────────────────────────┘  │
-   │ ↑pd_lower                                              │
-   │                                                        │
-   │            (free space — 空き領域)                    │
-   │                                                        │
-   │ ↓pd_upper                                              │
-   │ ┌──────────┐                                          │
-   │ │ Tuple 4  │                                          │
-   │ ├──────────┤                                          │
-   │ │ Tuple 3  │                                          │
-   │ ├──────────┤                                          │
-   │ │ Tuple 2  │                                          │
-   │ ├──────────┤                                          │
-   │ │ Tuple 1  │                                          │
-   │ └──────────┘                                          │
-   └────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  HDR["PageHeader (24 bytes)<br/>pd_lsn / pd_checksum / pd_lower / pd_upper / ..."]
+  LP["Line Pointer 配列（タプルへのポインタ）<br/>[LP1→][LP2→][LP3→][LP4→] ......"]
+  FREE["free space — 空き領域<br/>※ pd_lower 〜 pd_upper の間"]
+  T4["Tuple 4"]
+  T3["Tuple 3"]
+  T2["Tuple 2"]
+  T1["Tuple 1"]
+  HDR --> LP
+  LP -- "↓ pd_lower（伸びる）" --> FREE
+  FREE -- "↑ pd_upper（伸びる）" --> T4
+  T4 --> T3 --> T2 --> T1
 ```
+
+**ページ後半は後ろから前へタプルが積まれる**、というのが PostgreSQL のページ内レイアウトの特徴です。
 
 ### 3.2 Line Pointer(行ポインタ)という間接層
 
@@ -184,16 +177,17 @@ PostgreSQL のテーブルは、ディスク上では **複数のファイル(�
 - 各 Line Pointer は「このページ内のどのオフセットに、何バイトのタプルが置かれているか」を示す。
 - タプル本体はページの後ろから前に向かって積まれる。
 
-```
-   ページ内の参照関係
-
-   [LP1] ───┐
-   [LP2] ─┐ │
-   [LP3] │ │ │
-         │ │ │
-         │ │ └→ Tuple 1 (KEY=100, NAME=田中, ...)
-         │ └──→ Tuple 2 (KEY=200, NAME=佐藤, ...)
-         └────→ Tuple 3 (KEY=300, NAME=鈴木, ...)
+```mermaid
+flowchart LR
+  LP1["LP1"]
+  LP2["LP2"]
+  LP3["LP3"]
+  T1["Tuple 1<br/>KEY=100, NAME=田中, ..."]
+  T2["Tuple 2<br/>KEY=200, NAME=佐藤, ..."]
+  T3["Tuple 3<br/>KEY=300, NAME=鈴木, ..."]
+  LP1 --> T1
+  LP2 --> T2
+  LP3 --> T3
 ```
 
 なぜこんな間接層があるのか? — **タプル本体の場所が変わっても、Line Pointer の番号は変えないため** です。
@@ -204,10 +198,12 @@ VSAM の RBA(Relative Byte Address)と少し似ていますが、それより一
 
 ### 3.3 CTID = タプルの物理アドレス
 
-```
-   CTID = (ページ番号, Line Pointer 番号)
-
-   例: (0, 3) → ファイルの 0 ページ目、Line Pointer 配列の 3 番目が指すタプル
+```mermaid
+flowchart LR
+  CTID["CTID = (ページ番号, Line Pointer 番号)"]
+  EX["例: (0, 3)"]
+  RES["ファイルの 0 ページ目の<br/>Line Pointer 配列 3 番目が<br/>指すタプル"]
+  CTID --> EX --> RES
 ```
 
 `SELECT ctid, * FROM employees;` とすると、実際にこの値が見えます。COBOL でいう ARID(Address Record ID)に近い概念です。
@@ -219,21 +215,23 @@ VSAM の RBA(Relative Byte Address)と少し似ていますが、それより一
 各タプルには、本体データの前に **23 バイトのヘッダー** が付きます。
 このヘッダーが、追記型 + MVCC を実現する「司令塔」です。
 
-```
-   Tuple の構造
-
-   ┌─ Tuple ────────────────────────────────────────────┐
-   │ ┌─ ヘッダー(HeapTupleHeader, 23 bytes 以上)──┐ │
-   │ │  t_xmin    : このタプルを作ったトランザクションID │ │
-   │ │  t_xmax    : このタプルを削除/更新したXID(0=有効)│ │
-   │ │  t_cid     : コマンドID                          │ │
-   │ │  t_ctid    : 自分の CTID または「次のバージョン」の CTID │ │
-   │ │  t_infomask: 各種フラグ(NULLビットマップ含む)   │ │
-   │ └────────────────────────────────────────────────┘ │
-   │ ┌─ ユーザーデータ(各カラムの値)──────────────┐ │
-   │ │  id=200, name='佐藤', dept='営業', ...           │ │
-   │ └────────────────────────────────────────────────┘ │
-   └────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  subgraph TUPLE["Tuple"]
+    direction TB
+    subgraph HDR["ヘッダー（HeapTupleHeader, 23 bytes 以上）"]
+      direction TB
+      F1["t_xmin     : このタプルを作った XID"]
+      F2["t_xmax     : 削除/更新した XID（0 = 有効）"]
+      F3["t_cid      : コマンド ID"]
+      F4["t_ctid     : 自分の CTID または次バージョンの CTID"]
+      F5["t_infomask : 各種フラグ（NULL ビットマップ含む）"]
+    end
+    subgraph DATA["ユーザーデータ（各カラムの値）"]
+      direction TB
+      D1["id=200, name='佐藤', dept='営業', ..."]
+    end
+  end
 ```
 
 ### 4.1 重要な 3 フィールド
@@ -253,15 +251,21 @@ PostgreSQL のすべての更新トランザクションには、32 ビットの
 - あるトランザクション T が始まったとき、`T が始まる前にコミット済みのトランザクション` のデータだけが見える。
 - これを判定するために `xmin` / `xmax` を使う。
 
-具体的には次のような擬似コードで「このタプルは自分から見えるか」を判定します(概念図):
+可視判定のロジックは概念的に次のようなフローです。
 
-```
-   visible_to(transaction T, tuple X):
-       if X.xmin が T 開始時点でコミット済 and
-          (X.xmax が 0 か、X.xmax が T 開始時点で未コミット):
-           return True   # 見える
-       else:
-           return False  # 見えない(自分には見えない別バージョン)
+```mermaid
+flowchart TB
+  START(["visible_to(T, tuple X)"])
+  C1{"X.xmin が<br/>T 開始時点でコミット済?"}
+  C2{"X.xmax == 0<br/>または<br/>X.xmax が T 開始時点で未コミット?"}
+  YES["return True<br/>（見える）"]
+  NO1["return False<br/>（まだコミットされていない別バージョン）"]
+  NO2["return False<br/>（既に他で無効化された旧バージョン）"]
+  START --> C1
+  C1 -- yes --> C2
+  C1 -- no --> NO1
+  C2 -- yes --> YES
+  C2 -- no --> NO2
 ```
 
 これが MVCC(Multi-Version Concurrency Control = 多版型同時実行制御)の核です。
@@ -276,27 +280,20 @@ PostgreSQL のすべての更新トランザクションには、32 ビットの
 
 社員テーブルに 3 行入っている状態を考えます。
 
-```
-   Page 0:
-   ┌─ LinePointers ──┐
-   │ [LP1][LP2][LP3] │
-   └─────────────────┘
-                  ↓ ↓ ↓
-   ┌─ Tuple 1 ──────┐  ← LP1 が指す
-   │ xmin=100       │
-   │ xmax=0  (有効) │
-   │ id=1, name=田中│
-   └────────────────┘
-   ┌─ Tuple 2 ──────┐  ← LP2 が指す
-   │ xmin=100       │
-   │ xmax=0         │
-   │ id=2, name=佐藤│
-   └────────────────┘
-   ┌─ Tuple 3 ──────┐  ← LP3 が指す
-   │ xmin=100       │
-   │ xmax=0         │
-   │ id=3, name=鈴木│
-   └────────────────┘
+```mermaid
+flowchart TB
+  subgraph LPS["Line Pointers"]
+    direction LR
+    LP1["LP1"]
+    LP2["LP2"]
+    LP3["LP3"]
+  end
+  T1["Tuple 1<br/>xmin=100  xmax=0（有効）<br/>id=1, name=田中"]
+  T2["Tuple 2<br/>xmin=100  xmax=0<br/>id=2, name=佐藤"]
+  T3["Tuple 3<br/>xmin=100  xmax=0<br/>id=3, name=鈴木"]
+  LP1 --> T1
+  LP2 --> T2
+  LP3 --> T3
 ```
 
 (全部 XID=100 のトランザクションで INSERT したという想定)
@@ -311,33 +308,24 @@ PostgreSQL のすべての更新トランザクションには、32 ビットの
 
 物理的にはこうなります:
 
-```
-   Page 0:
-   ┌─ LinePointers ──────┐
-   │ [LP1][LP2][LP3][LP4]│  ← LP4 が新規追加
-   └─────────────────────┘
-                  ↓ ↓ ↓ ↓
-   ┌─ Tuple 1 ──────┐
-   │ xmin=100       │
-   │ xmax=0         │
-   │ id=1, name=田中│
-   └────────────────┘
-   ┌─ Tuple 2 (旧版) ┐  ← LP2 が指したまま
-   │ xmin=100       │
-   │ xmax=150 ★    │  ← XID=150 によって無効化
-   │ ctid→(0,4) ★  │  ← 「次バージョンは Page0 の LP4 を見ろ」
-   │ id=2, name=佐藤│
-   └────────────────┘
-   ┌─ Tuple 3 ──────┐
-   │ xmin=100       │
-   │ xmax=0         │
-   │ id=3, name=鈴木│
-   └────────────────┘
-   ┌─ Tuple 4 (新版)┐  ← LP4 が指す、新規追加
-   │ xmin=150 ★    │  ← XID=150 によって作られた
-   │ xmax=0         │
-   │ id=2, name=佐藤一郎│
-   └────────────────┘
+```mermaid
+flowchart TB
+  subgraph LPS["Line Pointers（LP4 が新規追加）"]
+    direction LR
+    LP1["LP1"]
+    LP2["LP2"]
+    LP3["LP3"]
+    LP4["LP4"]
+  end
+  T1["Tuple 1<br/>xmin=100  xmax=0<br/>id=1, name=田中"]
+  T2["Tuple 2（旧版）<br/>xmin=100<br/>★ xmax=150（XID=150 で無効化）<br/>★ ctid → (0,4)<br/>id=2, name=佐藤"]
+  T3["Tuple 3<br/>xmin=100  xmax=0<br/>id=3, name=鈴木"]
+  T4["Tuple 4（新版・追記）<br/>★ xmin=150（XID=150 が作成）<br/>xmax=0<br/>id=2, name=佐藤一郎"]
+  LP1 --> T1
+  LP2 --> T2
+  LP3 --> T3
+  LP4 --> T4
+  T2 -. "次バージョン" .-> T4
 ```
 
 注目点:
@@ -354,12 +342,11 @@ PostgreSQL のすべての更新トランザクションには、32 ビットの
    COMMIT;
 ```
 
-```
-   ┌─ Tuple 3 ──────┐  ← LP3 はそのまま
-   │ xmin=100       │
-   │ xmax=200 ★    │  ← XID=200 で削除マーク
-   │ id=3, name=鈴木│   データはまだ物理的に残っている
-   └────────────────┘
+```mermaid
+flowchart LR
+  LP3["LP3<br/>（そのまま）"]
+  T3["Tuple 3<br/>xmin=100<br/>★ xmax=200（XID=200 で削除マーク）<br/>id=3, name=鈴木<br/>※ データはまだ物理的に残っている"]
+  LP3 --> T3
 ```
 
 DELETE は **ヘッダーの xmax を書き換えるだけ**。実データはディスクに残ります。
@@ -379,18 +366,25 @@ dead tuple は、もう誰にも見えない「ゴミ」です。**これを回�
 PostgreSQL には HOT(Heap-Only Tuple)update という最適化があります。
 **更新したカラムがインデックスに含まれていない** かつ **同じページに新版が収まる** とき、インデックスを張り替えずに済む仕組みです。
 
-```
-   通常の UPDATE:
-   インデックス →→→ Tuple 旧 ← LP2
-                          ↓ ctid
-                         Tuple 新 ← LP4
-   インデックスにも (0,4) を追加する必要あり
-
-   HOT UPDATE:
-   インデックス →→→ Tuple 旧 ← LP2
-                          ↓ HOTチェーン
-                         Tuple 新 ← LP4
-   インデックスは触らない。ヒープを辿るだけ。
+```mermaid
+flowchart TB
+  subgraph NORMAL["通常の UPDATE — インデックスにも (0,4) を追加"]
+    direction LR
+    IDX1["インデックス"]
+    OLD1["Tuple 旧<br/>← LP2"]
+    NEW1["Tuple 新<br/>← LP4"]
+    IDX1 --> OLD1
+    OLD1 -- "ctid" --> NEW1
+    IDX1 -. "(0,4) も追加" .-> NEW1
+  end
+  subgraph HOT["HOT UPDATE — インデックスは触らない"]
+    direction LR
+    IDX2["インデックス"]
+    OLD2["Tuple 旧<br/>← LP2"]
+    NEW2["Tuple 新<br/>← LP4"]
+    IDX2 --> OLD2
+    OLD2 -- "HOT チェーンを辿る" --> NEW2
+  end
 ```
 
 HOT が効くとインデックスの膨張も抑えられ、VACUUM の負担も軽くなります。実運用上はとても重要な最適化です。
@@ -408,17 +402,20 @@ VSAM の世界でも、業務によっては「読んでいる最中に他のジ
 
 PostgreSQL は **古いバージョンを残しておく** ことで、これを解決しています。
 
-```
-   時刻 t=10:00  T1 (SELECT 長時間) 開始 → XID=300
-   時刻 t=10:05  T2 (UPDATE)        実行 → XID=301
-   時刻 t=10:30  T1 がまだ SELECT 続行中
-
-   このとき:
-   T1 は xmin<=300 かつ xmax が(0 or >300)のタプルしか見ない
-     → 旧版のタプルを読む。整合的なスナップショットが得られる。
-   T2 から見ると、新版が現行版。
-
-   読み手も書き手も、互いをブロックしない。
+```mermaid
+sequenceDiagram
+  autonumber
+  participant T1 as T1（SELECT 長時間）
+  participant DB as PostgreSQL
+  participant T2 as T2（UPDATE）
+  Note over T1: 10:00 開始<br/>XID=300
+  T1->>DB: SELECT ...（長時間実行）
+  Note over T2: 10:05<br/>XID=301
+  T2->>DB: UPDATE → 新版を追記、旧版に xmax=301
+  Note over T1: 10:30 まだ SELECT 継続中
+  DB-->>T1: 旧版を返す<br/>（xmin ≤ 300 かつ xmax = 0 or > 300）
+  DB-->>T2: 新版が現行版
+  Note over T1,T2: 読み手も書き手も互いをブロックしない
 ```
 
 これが「読み手は書き手をブロックせず、書き手は読み手をブロックしない」と言われる所以です。
@@ -448,18 +445,18 @@ UPDATE をロールバックしたい場合、PostgreSQL は「新版の `xmin` 
 
 最も分かりやすい症状です。1 行を 1 万回 UPDATE すると、dead tuple が 1 万個積み上がり、テーブルサイズはどんどん増えます。
 
+```mermaid
+flowchart LR
+  D1["Tuple1<br/>dead"]
+  D2["Tuple2<br/>dead"]
+  D3["Tuple3<br/>dead"]
+  DOTS["..."]
+  D99["Tuple99<br/>dead"]
+  A["Tuple100<br/>★ alive（現行版）"]
+  D1 --- D2 --- D3 --- DOTS --- D99 --- A
 ```
-   1 行を 100 回更新したテーブル:
 
-   ページ:  [Tuple1 dead][Tuple2 dead][Tuple3 dead] ... [Tuple100 alive]
-            ↑──────────────── 99 個の dead ───────────↑
-                                                       ↑
-                                                  現行版はこれだけ
-
-   論理行数 = 1 行
-   物理サイズ = 100 行分
-```
-
+論理行数は 1 行なのに、物理サイズは 100 行分。
 行数の割にテーブルが巨大、という現象は、ほぼこの bloat が原因です。
 
 ### 7.2 インデックス肥大化(Index Bloat)
@@ -467,18 +464,17 @@ UPDATE をロールバックしたい場合、PostgreSQL は「新版の `xmin` 
 HOT update が効かない UPDATE では、インデックスにも旧版・新版の両方のエントリが残ります。
 インデックスからは「指したタプルが dead だった」ということが分かっても、すぐにインデックスエントリを消しに行くわけではありません。
 
-```
-   B-Tree インデックス(name 列のインデックス)
-
-   ┌─────────────────────────────────────────┐
-   │ '佐藤'      → (0,2)  ← 旧版を指す       │
-   │ '佐藤一郎'  → (0,4)  ← 新版を指す       │
-   │ '田中'      → (0,1)                     │
-   │ '鈴木'      → (0,3)                     │
-   └─────────────────────────────────────────┘
-
-   '佐藤' のエントリは、(0,2) が dead になっても自動では消えない。
-   VACUUM がインデックスを走査して回収する。
+```mermaid
+flowchart LR
+  subgraph IDX["B-Tree インデックス（name 列）"]
+    direction TB
+    E1["'佐藤'     → (0,2)  ← 旧版を指す"]
+    E2["'佐藤一郎' → (0,4)  ← 新版を指す"]
+    E3["'田中'     → (0,1)"]
+    E4["'鈴木'     → (0,3)"]
+  end
+  NOTE["'佐藤' のエントリは (0,2) が dead でも自動では消えない<br/>VACUUM がインデックスを走査して回収する"]
+  IDX -.-> NOTE
 ```
 
 ### 7.3 性能劣化
@@ -497,16 +493,20 @@ bloat の直接的な悪影響:
 - ただし PostgreSQL は「ある XID とある XID のどちらが新しいか」を比較するために、有効範囲を **約 20 億** に制限している(モジュロ演算)。
 - もし XID が周回して、過去のタプルの `xmin` より新しいはずの XID が「過去のもの」に見えるようになると…
 
-```
-   周回前:
-   Tuple X: xmin=100 (ずっと昔のトランザクション)
-   現在の XID = 1,999,999,900
-   → xmin=100 は「過去」と判定される → 見える ✓
-
-   周回後(現在 XID = 2,100,000,000 を超えると):
-   Tuple X: xmin=100
-   → 100 は「2 億も未来」と判定されてしまう → 見えない ✗
-   → 過去のデータが突然消える!(論理的な意味で)
+```mermaid
+flowchart TB
+  subgraph BEFORE["周回前"]
+    B1["現在 XID = 1,999,999,900"]
+    B2["Tuple X: xmin=100<br/>→ 「過去」と判定<br/>→ 見える ✓"]
+    B1 --> B2
+  end
+  subgraph AFTER["周回後（現在 XID > 2,100,000,000）"]
+    A1["現在 XID = 2,100,000,000+"]
+    A2["Tuple X: xmin=100<br/>→ 「2 億も未来」と判定<br/>→ 見えない ✗"]
+    A3["過去のデータが論理的に突然消える！"]
+    A1 --> A2 --> A3
+  end
+  BEFORE -- "XID 周回が起きると…" --> AFTER
 ```
 
 これを防ぐために、PostgreSQL は **古いタプルを定期的に「凍結(FREEZE)」** します。
@@ -526,97 +526,62 @@ bloat の直接的な悪影響:
 
 ### 8.1 VACUUM の処理フロー(通常 VACUUM)
 
-```
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ① テーブルの各ページを順に走査                              │
-   │     (Visibility Map で skip 可能なページは飛ばす)            │
-   └──────────────────────────────────────────────────────────────┘
-                                ↓
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ② ページ内の各タプルを判定                                  │
-   │     - alive (現行版) → 何もしない                            │
-   │     - dead (誰にも見えない) → 回収対象としてリストに記録     │
-   │     - 必要なら FREEZE(xmin を凍結マークに更新)              │
-   └──────────────────────────────────────────────────────────────┘
-                                ↓
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ③ インデックスを走査                                        │
-   │     dead タプルを指していたエントリを削除                    │
-   └──────────────────────────────────────────────────────────────┘
-                                ↓
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ④ もう一度ヒープを走査                                      │
-   │     dead タプルの Line Pointer を LP_UNUSED に変更し、       │
-   │     タプル本体の領域を解放(ページ内空き領域として戻す)     │
-   └──────────────────────────────────────────────────────────────┘
-                                ↓
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ⑤ Free Space Map と Visibility Map を更新                   │
-   │     - FSM: このページに何バイトの空きがあるかを記録          │
-   │     - VM:  このページに dead/不可視タプルがないかを記録       │
-   └──────────────────────────────────────────────────────────────┘
-                                ↓
-   ┌──────────────────────────────────────────────────────────────┐
-   │  ⑥ テーブル末尾の完全空きページがあれば切り詰め              │
-   │     (truncate)                                                │
-   └──────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  S1["① テーブルの各ページを順に走査<br/>（Visibility Map で skip 可能なページは飛ばす）"]
+  S2["② ページ内の各タプルを判定<br/>・alive（現行版）→ 何もしない<br/>・dead（誰にも見えない）→ 回収対象としてリストに記録<br/>・必要なら FREEZE（xmin を凍結マークに更新）"]
+  S3["③ インデックスを走査<br/>dead タプルを指していたエントリを削除"]
+  S4["④ もう一度ヒープを走査<br/>dead タプルの Line Pointer を LP_UNUSED に変更し、<br/>タプル本体の領域を解放（ページ内空き領域として戻す）"]
+  S5["⑤ Free Space Map と Visibility Map を更新<br/>・FSM: このページの空きバイト数を記録<br/>・VM: このページに dead/不可視タプルがないかを記録"]
+  S6["⑥ テーブル末尾の完全空きページがあれば切り詰め（truncate）"]
+  S1 --> S2 --> S3 --> S4 --> S5 --> S6
 ```
 
 ### 8.2 ページレベルで何が変わるか — VACUUM 前後の比較
 
 **VACUUM 前**:
 
-```
-   Page 0:
-   ┌─ LinePointers ─────────────────────┐
-   │ [LP1→][LP2→][LP3→][LP4→][LP5→]    │
-   └────────────────────────────────────┘
-                  ↓ ↓ ↓ ↓ ↓
-   ┌─ Tuple 1 (alive) ──────┐
-   │ xmin=100  xmax=0       │
-   │ id=1, name=田中        │
-   └────────────────────────┘
-   ┌─ Tuple 2 (dead) ───────┐  ← 古い佐藤
-   │ xmin=100  xmax=150     │
-   │ id=2, name=佐藤        │
-   └────────────────────────┘
-   ┌─ Tuple 3 (dead) ───────┐  ← 削除済み鈴木
-   │ xmin=100  xmax=200     │
-   │ id=3, name=鈴木        │
-   └────────────────────────┘
-   ┌─ Tuple 4 (alive) ──────┐  ← 新しい佐藤一郎
-   │ xmin=150  xmax=0       │
-   │ id=2, name=佐藤一郎    │
-   └────────────────────────┘
-   ┌─ Tuple 5 (alive) ──────┐
-   │ xmin=180  xmax=0       │
-   │ id=4, name=高橋        │
-   └────────────────────────┘
+```mermaid
+flowchart TB
+  subgraph LPS["Line Pointers"]
+    direction LR
+    LP1["LP1"]
+    LP2["LP2"]
+    LP3["LP3"]
+    LP4["LP4"]
+    LP5["LP5"]
+  end
+  T1["Tuple 1（alive）<br/>xmin=100  xmax=0<br/>id=1, name=田中"]
+  T2["Tuple 2（dead）← 古い佐藤<br/>xmin=100  xmax=150<br/>id=2, name=佐藤"]
+  T3["Tuple 3（dead）← 削除済み鈴木<br/>xmin=100  xmax=200<br/>id=3, name=鈴木"]
+  T4["Tuple 4（alive）← 新しい佐藤一郎<br/>xmin=150  xmax=0<br/>id=2, name=佐藤一郎"]
+  T5["Tuple 5（alive）<br/>xmin=180  xmax=0<br/>id=4, name=高橋"]
+  LP1 --> T1
+  LP2 --> T2
+  LP3 --> T3
+  LP4 --> T4
+  LP5 --> T5
 ```
 
 **VACUUM 後**:
 
-```
-   Page 0:
-   ┌─ LinePointers ─────────────────────┐
-   │ [LP1→][LP2 UNUSED][LP3 UNUSED][LP4→][LP5→] │
-   └────────────────────────────────────┘
-                  ↓               ↓ ↓
-   ┌─ Tuple 1 (alive) ──────┐
-   │ id=1, name=田中        │
-   └────────────────────────┘
-
-   ┌──────────────────────┐
-   │      空き領域        │ ← 旧 Tuple2, Tuple3 の領域が戻った
-   │      (再利用可能)    │   FSM にこの空きサイズが記録される
-   └──────────────────────┘
-
-   ┌─ Tuple 4 (alive) ──────┐
-   │ id=2, name=佐藤一郎    │
-   └────────────────────────┘
-   ┌─ Tuple 5 (alive) ──────┐
-   │ id=4, name=高橋        │
-   └────────────────────────┘
+```mermaid
+flowchart TB
+  subgraph LPS["Line Pointers"]
+    direction LR
+    LP1["LP1"]
+    LP2["LP2<br/>UNUSED"]
+    LP3["LP3<br/>UNUSED"]
+    LP4["LP4"]
+    LP5["LP5"]
+  end
+  T1["Tuple 1（alive）<br/>id=1, name=田中"]
+  FREE["空き領域（再利用可能）<br/>※ 旧 Tuple2, Tuple3 の領域が戻った<br/>FSM にこの空きサイズが記録される"]
+  T4["Tuple 4（alive）<br/>id=2, name=佐藤一郎"]
+  T5["Tuple 5（alive）<br/>id=4, name=高橋"]
+  LP1 --> T1
+  LP4 --> T4
+  LP5 --> T5
 ```
 
 ポイント:
@@ -629,14 +594,13 @@ bloat の直接的な悪影響:
 
 VACUUM の効率と、その後の性能に効くのが、この 2 つのマップです。
 
-```
-   テーブルのファイル群
-
-   ┌──────────────────┐  ┌──────────────┐  ┌──────────────┐
-   │ メインファイル    │  │ _vm (VM)     │  │ _fsm (FSM)   │
-   │ Page 0..N         │  │ 1 bit / page │  │ 1 byte / page│
-   │ (実際のデータ)    │  │              │  │              │
-   └──────────────────┘  └──────────────┘  └──────────────┘
+```mermaid
+flowchart LR
+  MAIN["メインファイル<br/>Page 0..N<br/>（実際のデータ）"]
+  VM["_vm（Visibility Map）<br/>1 bit / page"]
+  FSM["_fsm（Free Space Map）<br/>1 byte / page"]
+  MAIN -.-> VM
+  MAIN -.-> FSM
 ```
 
 - **Visibility Map (VM)**: 各ページについて「全タプルが全トランザクションから可視」かを 1 bit で記録。
@@ -655,16 +619,24 @@ VACUUM がこれらを最新化することで、後続のクエリ性能と次�
 
 ### 9.1 通常 VACUUM(オンライン)
 
-```
-   テーブルファイル(VACUUM 前)
-   ┌─Page0─┬─Page1─┬─Page2─┬─Page3─┐
-   │ a d d │ d a d │ a a a │ d d a │   a=alive, d=dead
-   └───────┴───────┴───────┴───────┘
-            ↓ VACUUM
-   ┌─Page0─┬─Page1─┬─Page2─┬─Page3─┐
-   │ a _ _ │ _ a _ │ a a a │ _ _ a │   _=空き(再利用可能)
-   └───────┴───────┴───────┴───────┘
-   サイズは変わらない。空きを再利用するだけ。
+```mermaid
+flowchart TB
+  subgraph BEFORE["VACUUM 前"]
+    direction LR
+    P0B["Page 0<br/>a d d"]
+    P1B["Page 1<br/>d a d"]
+    P2B["Page 2<br/>a a a"]
+    P3B["Page 3<br/>d d a"]
+  end
+  subgraph AFTER["VACUUM 後（サイズ不変、空きを再利用可能化）"]
+    direction LR
+    P0A["Page 0<br/>a _ _"]
+    P1A["Page 1<br/>_ a _"]
+    P2A["Page 2<br/>a a a"]
+    P3A["Page 3<br/>_ _ a"]
+  end
+  BEFORE --> AFTER
+  LEGEND["凡例: a = alive, d = dead, _ = 空き（再利用可能）"]
 ```
 
 - **テーブルをロックしない**(共有ロックのみ)。並行 SELECT / INSERT / UPDATE / DELETE は止まらない。
@@ -674,16 +646,22 @@ VACUUM がこれらを最新化することで、後続のクエリ性能と次�
 
 ### 9.2 VACUUM FULL(オフライン相当)
 
-```
-   VACUUM FULL の動き
-
-   元のテーブル                  新しいテーブル(裏で作る)
-   ┌─Page0─┬─Page1─┬─Page2─┐    ┌─NewPage0─┬─NewPage1─┐
-   │ a d d │ d a d │ a a a │ →  │ a a a a  │ a a      │
-   └───────┴───────┴───────┘    └──────────┴──────────┘
-                                       ↓
-                              元ファイルを差し替え、旧ファイルは削除
-                              インデックスも作り直し
+```mermaid
+flowchart LR
+  subgraph OLD["元のテーブル"]
+    direction LR
+    OP0["Page 0<br/>a d d"]
+    OP1["Page 1<br/>d a d"]
+    OP2["Page 2<br/>a a a"]
+  end
+  subgraph NEW["新しいテーブル（裏で構築）"]
+    direction LR
+    NP0["NewPage 0<br/>a a a a"]
+    NP1["NewPage 1<br/>a a"]
+  end
+  SWAP["元ファイルを差し替え<br/>旧ファイルは削除<br/>インデックスも作り直し"]
+  OLD -- "alive だけ詰め直す" --> NEW
+  NEW --> SWAP
 ```
 
 - テーブル全体を **新しいファイルに書き直す**。alive タプルだけを順に詰め直す。
@@ -717,36 +695,30 @@ COBOL でいえば「夜間 REORG バッチが、必要に応じて昼間も自�
 
 各テーブルについて、次の条件を満たすと autovacuum がそのテーブルに対して VACUUM を走らせます。
 
-```
-   トリガー条件(VACUUM 用):
-
-   dead tuple 数 > autovacuum_vacuum_threshold
-                  + autovacuum_vacuum_scale_factor × 全行数
-
-   デフォルト:
-     threshold    = 50
-     scale_factor = 0.2 (= 20%)
-
-   つまり、テーブルの行数の 20% 以上が dead になったら起動する。
+```mermaid
+flowchart LR
+  COND["dead tuple 数<br/>＞<br/>autovacuum_vacuum_threshold<br/>＋<br/>autovacuum_vacuum_scale_factor × 全行数"]
+  TRIG(["autovacuum 起動"])
+  DEF["デフォルト:<br/>threshold = 50<br/>scale_factor = 0.2（= 20%）<br/>→ 行数の 20% が dead で起動"]
+  COND -- "条件成立" --> TRIG
+  COND -. "パラメータ" .- DEF
 ```
 
 ANALYZE(統計情報更新)用にも同様のトリガーがあります(`autovacuum_analyze_*`)。
 
 ### 10.2 アーキテクチャ
 
-```
-                ┌──────────────────────────┐
-                │  autovacuum launcher     │  ← 親プロセス
-                │  (常駐, 1 分ごとに巡回)  │
-                └────────────┬─────────────┘
-                             │  起動が必要なテーブルを発見
-                             ↓
-   ┌──────────────────┬──────────────────┬──────────────────┐
-   │ autovacuum worker│ autovacuum worker│ autovacuum worker│
-   │  (テーブル A)    │  (テーブル B)    │  (テーブル C)    │
-   └──────────────────┴──────────────────┴──────────────────┘
-       並列ワーカーで複数テーブルを同時に VACUUM できる。
-       同時実行数は autovacuum_max_workers(デフォルト 3)
+```mermaid
+flowchart TB
+  LAUNCHER["autovacuum launcher<br/>（常駐、1 分ごとに巡回）"]
+  W1["autovacuum worker<br/>テーブル A"]
+  W2["autovacuum worker<br/>テーブル B"]
+  W3["autovacuum worker<br/>テーブル C"]
+  LAUNCHER -- "起動が必要なテーブルを発見" --> W1
+  LAUNCHER --> W2
+  LAUNCHER --> W3
+  NOTE["並列ワーカーで複数テーブルを同時に VACUUM<br/>同時実行数は autovacuum_max_workers（デフォルト 3）"]
+  W3 -.-> NOTE
 ```
 
 ### 10.3 主要パラメータ
@@ -778,17 +750,15 @@ autovacuum は **意図的にゆっくり走る** ように設計されていま
 
 通常のタプルの `xmin` には実際の XID(例: 12345)が入っていますが、十分古くなったタプルについては、それを **FrozenTransactionId(=2、特別な値)** に書き換えます。これが FREEZE です。
 
-```
-   FREEZE 前
-   ┌─ Tuple ─────────┐
-   │ xmin = 12345    │  ← 実 XID
-   │ xmax = 0        │
-   └─────────────────┘
-                ↓ FREEZE (VACUUM の一機能)
-   ┌─ Tuple ─────────┐
-   │ xmin = Frozen ★ │  ← 特殊マーク。「無限の過去」扱い。
-   │ xmax = 0        │
-   └─────────────────┘
+```mermaid
+flowchart TB
+  subgraph BEFORE["FREEZE 前"]
+    B["Tuple<br/>xmin = 12345（実 XID）<br/>xmax = 0"]
+  end
+  subgraph AFTER["FREEZE 後（VACUUM の一機能）"]
+    A["Tuple<br/>★ xmin = Frozen（特殊マーク = 無限の過去）<br/>xmax = 0"]
+  end
+  BEFORE -- "VACUUM の FREEZE 処理" --> AFTER
 ```
 
 凍結されたタプルは、XID がどれだけ周回しても「常に過去にコミット済み」と判定されるので、見え方が変わることがありません。
@@ -797,15 +767,12 @@ autovacuum は **意図的にゆっくり走る** ように設計されていま
 
 autovacuum_freeze_max_age(デフォルト 2 億)を超えると、autovacuum は通常の条件を無視して **そのテーブルに対して強制的に VACUUM(FREEZE 込み)** を実行します。
 
-```
-   経過 XID
-   ┌────────────────────────────────────────────────────┐
-   │   0                              2億              5億       │
-   │   ├──── 通常運用ゾーン ────┼── 警告ゾーン ──┼─危険─┤   │
-   │                              ↑                  ↑          │
-   │              autovacuum_freeze_max_age   緊急 VACUUM       │
-   │                                                  (DB 停止リスク) │
-   └────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  Z1["通常運用ゾーン<br/>0 〜 2 億 XID"]
+  Z2["警告ゾーン<br/>2 億 〜 5 億 XID<br/>autovacuum_freeze_max_age 到達<br/>↓<br/>強制 anti-wraparound VACUUM"]
+  Z3["危険ゾーン<br/>5 億 XID 〜<br/>緊急 VACUUM<br/>↓<br/>DB 停止リスク"]
+  Z1 --> Z2 --> Z3
 ```
 
 危険ゾーンに達すると、PostgreSQL は **新規書き込みを拒否してシャットダウン** し、シングルユーザーモードでの修復が必要になります。これは絶対に避けたい事態です。
