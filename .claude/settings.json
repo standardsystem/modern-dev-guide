@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm --version)",
+      "Bash(mise --version)",
+      "Bash(npx --version)",
+      "Bash(git --version)",
+      "Bash(pnpm config *)",
+      "Bash(pnpm approve-builds *)",
+      "Bash(pnpm run *)",
+      "Bash(./node_modules/.bin/mmdc.cmd -i \"../../docs/git/images/reset-modes.mmd\" -o \"../../docs/git/images/reset-modes.png\" -t neutral -b white)",
+      "Bash(gh auth *)",
+      "Bash(gh repo *)",
+      "Bash(gh api *)"
+    ]
+  }
+}

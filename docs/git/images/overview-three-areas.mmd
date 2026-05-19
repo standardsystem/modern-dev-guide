@@ -1,0 +1,10 @@
+flowchart LR
+  WT["Working Tree<br/>(編集中のファイル)"]
+  IDX["Index / Staging<br/>(.git/index)"]
+  HEAD["HEAD<br/>(最新コミットの tree)"]
+
+  WT -- "git add" --> IDX
+  IDX -- "git commit" --> HEAD
+  HEAD -- "git checkout / restore" --> WT
+  HEAD -- "git reset" --> IDX
+  IDX -- "git restore --staged" --> WT

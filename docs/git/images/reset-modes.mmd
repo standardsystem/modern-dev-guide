@@ -1,0 +1,7 @@
+flowchart TB
+  R[git reset] --> S[--soft]
+  R --> M[--mixed<br/>デフォルト]
+  R --> H[--hard]
+  S -. HEAD だけ動かす .-> Sx[Index/WT 不変]
+  M -. HEAD + Index .-> Mx[WT 不変]
+  H -. HEAD + Index + WT .-> Hx[★破壊的]

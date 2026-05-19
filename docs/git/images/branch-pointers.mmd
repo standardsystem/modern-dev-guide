@@ -1,0 +1,10 @@
+flowchart LR
+  MAIN["refs/heads/main<br/>(中身: abc123...)"]
+  FEAT["refs/heads/feature<br/>(中身: abc123...)"]
+  HEAD["HEAD<br/>(中身: 'ref: refs/heads/feature')"]
+  C1[C1] --> nothing[ ]
+  C2[C2] --> C1
+  C3[C3] --> C2
+  MAIN -. 指す .-> C3
+  FEAT -. 指す .-> C3
+  HEAD -. 指す .-> FEAT
